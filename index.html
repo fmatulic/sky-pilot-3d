@@ -1160,8 +1160,7 @@ function makePlane(o,detail=true){
     const head=new THREE.Mesh(new THREE.SphereGeometry(.24,18,14),skin);head.position.set(0,.93,.26);g.add(head);
     const helm=new THREE.Mesh(new THREE.SphereGeometry(.268,18,14,0,Math.PI*2,0,Math.PI*.58),leather);helm.position.copy(head.position);helm.rotation.x=.35;g.add(helm);
     for(const sx of sides){const gg=new THREE.Mesh(new THREE.TorusGeometry(.075,.025,8,16),dark);gg.position.set(sx*.09,1.0,.04);g.add(gg);}
-    const scarf=new THREE.Mesh(new THREE.BoxGeometry(.08,.05,1.1),std(o.scarf,0,.8));
-    scarf.name='scarf';scarf.position.set(.14,.8,.85);g.add(scarf);
+    g.add(makeScarf(o.scarf));
     if(o.accessories)g.add(makePilotAccessories(dark));
   }
   g.add(can);
@@ -1173,6 +1172,49 @@ function makePlane(o,detail=true){
   // Plain property, not userData: Object3D.clone() JSON-copies userData.
   g.paintMaterials={body,accent,spinner:spin.material};
   return g;
+}
+// Silk scarf: a wrap around the neck and two tapering tails that ripple and twist in the slipstream.
+const SCARF_SEGMENTS=18;
+const scarfTails=[{length:1.75,width:.2,phase:0,side:.22,lift:.2},{length:1.05,width:.15,phase:1.9,side:.34,lift:.1}];
+function makeScarf(color){
+  const scarf=new THREE.Group();scarf.name='scarf';
+  const silk=new THREE.MeshStandardMaterial({color,metalness:0,roughness:.55,side:THREE.DoubleSide});
+  scarf.silk=silk;
+  const wrap=new THREE.Mesh(new THREE.TorusGeometry(.2,.065,8,22),silk);
+  wrap.rotation.x=Math.PI/2;wrap.position.set(0,.78,.3);wrap.scale.set(1,1.15,1);scarf.add(wrap);
+  const knot=new THREE.Mesh(new THREE.SphereGeometry(.075,10,8),silk);knot.position.set(.13,.78,.46);knot.scale.set(1,.8,.9);scarf.add(knot);
+  for(const [i,tail] of scarfTails.entries()){
+    const geometry=new THREE.BufferGeometry();
+    geometry.setAttribute('position',new THREE.Float32BufferAttribute(new Float32Array((SCARF_SEGMENTS+1)*2*3),3));
+    const index=[];
+    for(let j=0;j<SCARF_SEGMENTS;j++){const a=j*2;index.push(a,a+1,a+2,a+1,a+3,a+2);}
+    geometry.setIndex(index);
+    const mesh=new THREE.Mesh(geometry,silk);mesh.name='scarf-tail-'+i;mesh.position.set(.13,.78,.47);
+    scarf.add(mesh);
+  }
+  animateScarf(scarf,0,0);
+  return scarf;
+}
+function animateScarf(scarf,time,flutter){
+  for(const [i,tail] of scarfTails.entries()){
+    const mesh=scarf.getObjectByName('scarf-tail-'+i);
+    const p=mesh.geometry.attributes.position;
+    for(let j=0;j<=SCARF_SEGMENTS;j++){
+      const u=j/SCARF_SEGMENTS,reach=u*tail.length;
+      const wave=time*11+tail.phase-u*6.5;
+      // Streams back, drifts outward and up, then ripples more towards the free end.
+      const cx=reach*tail.side+Math.sin(wave)*.16*u*flutter+Math.sin(u*2.2+tail.phase)*.05;
+      const cy=reach*tail.lift-u*u*.12+Math.sin(wave*.8+1.3)*.11*u*flutter+Math.sin(u*3+tail.phase)*.04;
+      const cz=reach;
+      const twist=.35+Math.sin(wave+.8)*.75*u*flutter+u*.5;
+      const half=tail.width*.5*(1-.45*u)*(j===SCARF_SEGMENTS?.75:1);
+      const wx=Math.cos(twist)*half,wy=Math.sin(twist)*half;
+      p.setXYZ(j*2,cx-wx,cy-wy,cz);p.setXYZ(j*2+1,cx+wx,cy+wy,cz);
+    }
+    p.needsUpdate=true;
+    mesh.geometry.computeVertexNormals();
+    mesh.geometry.computeBoundingSphere();
+  }
 }
 // Hangar accessories sit on the pilot's head (centre 0,.93,.26; the pilot faces -z).
 // Each one is a named group, so batchAirframe and the heat contour leave them alone.
@@ -3035,7 +3077,7 @@ function applyLook(){
   paints.body.color.setHex(paint.body);paints.accent.color.setHex(paint.accent);paints.spinner.color.setHex(paint.accent);
   // Wreckage pieces take these colours when the plane is shot down.
   player.mesh.userData.bodyColor=paint.body;player.mesh.userData.accentColor=paint.accent;
-  player.scarf.material.color.setHex(scarf.color);
+  player.scarf.silk.color.setHex(scarf.color);
   const accessory='accessory-'+pick(pilotAccessories,pilotLook.accessory).id;
   for(const plane of [player.mesh,hangarPlane])
     for(const item of plane.getObjectByName('pilot-accessories').children)item.visible=item.name===accessory;
@@ -3088,6 +3130,7 @@ function drawHangar(now){
   if(!hangarDrag&&!reducedMotion.matches)hangarYaw+=.35*dt;
   hangarFocus+=(hangarFocusTarget-hangarFocus)*Math.min(1,dt*4);
   if(hangarPreviewProp)hangarPreviewProp.rotation.z+=dt*(reducedMotion.matches?2:18);
+  animateScarf(hangarPlane.getObjectByName('scarf'),now/1000,reducedMotion.matches?.15:.7);
   // Orbit the whole plane, or close in on the pilot after a pilot option is picked.
   const f=ss(0,1,hangarFocus),wide=w/h<1.3?1.25:1;
   const radius=THREE.MathUtils.lerp(15.5*wide,3.4,f),height=THREE.MathUtils.lerp(5,1.5,f);
@@ -4241,7 +4284,7 @@ function positionLaunchPlane(dt){
   player.mesh.position.set(0,y,0);player.mesh.rotation.set(pitch,0,0);player.mesh.visible=true;
   if(state==='launch'){
     player.prop.rotation.z+=dt*(12+43*launchThrottle());
-    player.scarf.rotation.y=Math.sin(t*18)*.25*launchThrottle();
+    animateScarf(player.scarf,t,launchThrottle());
   }
   const retract=ss(liftOffTime+.26,liftOffTime+1.19,launchTime);
   launchGear.root.visible=retract<1;
@@ -4306,7 +4349,7 @@ function world(dt,moving,snapCamera=false){
     victoryView=ss(0,.38,age)*(1-ss(COURSE_VICTORY_TIME-.42,COURSE_VICTORY_TIME,age));
   }
   m.rotation.set(pitch,0,0);m.rotateZ(player.roll);
-  player.prop.rotation.z+=dt*55;player.scarf.rotation.y=Math.sin(t*18)*.25;
+  player.prop.rotation.z+=dt*55;animateScarf(player.scarf,t,1);
   m.visible=state!=='over'&&!(inv>0&&weaponsAvailable()&&Math.floor(inv*10)%2===0);
   // camera
   const portrait=W<H;const back=portrait?31:15,up=portrait?6:4;
