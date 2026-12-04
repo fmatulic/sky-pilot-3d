@@ -11,6 +11,24 @@
   #ui{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;
     text-align:center;background:linear-gradient(180deg,#131f3547,#0a1323d9);gap:14px;padding:24px;z-index:5}
   #ui.hidden{display:none}
+  #hangar{position:fixed;inset:0;z-index:6;display:flex;flex-direction:column;align-items:center;gap:10px;
+    padding:calc(env(safe-area-inset-top) + 14px) 16px calc(env(safe-area-inset-bottom) + 16px);box-sizing:border-box;
+    background:linear-gradient(180deg,#131f35cc,#0a1323f2);overflow-y:auto;touch-action:pan-y;text-align:center}
+  #hangar.hidden{display:none}
+  #hangar h2{margin:0;font-size:clamp(22px,6vw,30px);letter-spacing:.16em;color:#f4f8ff;text-shadow:0 3px 12px #0b142dbf}
+  #hangar-view{position:static;inset:auto;display:block;flex:none;width:min(100%,440px);height:clamp(170px,32vh,260px);border-radius:16px;touch-action:none;cursor:grab;
+    background:radial-gradient(ellipse at 50% 70%,#ffffff2e,#ffffff08 70%);box-shadow:inset 0 0 0 1px #ffffff26}
+  #hangar section{width:min(100%,440px)}
+  #hangar h3{margin:0 0 7px;display:flex;justify-content:space-between;font-size:13px;letter-spacing:.1em;
+    text-transform:uppercase;color:#cfdaf0}
+  #hangar h3 span{color:#ffe0a3;letter-spacing:.02em;text-transform:none}
+  .choices{display:flex;flex-wrap:wrap;gap:7px;justify-content:center}
+  #hangar .choices button{margin:0;padding:0;box-shadow:none;border:2px solid #ffffff4d;cursor:pointer}
+  #hangar .swatch{width:34px;height:34px;border-radius:50%;background:var(--c)}
+  #hangar .accessory{width:46px;height:42px;border-radius:12px;font-size:22px;line-height:1;color:#fff;background:#ffffff1f}
+  #hangar .choices button[aria-pressed="true"]{border-color:#ffe0a3;box-shadow:0 0 0 3px #ffe0a37a}
+  #hangar-actions{display:flex;gap:12px;margin-top:4px}
+  #hangar-back{color:#fff;background:#ffffff24;border-color:#ffffff66}
   h1{margin:0;font-size:clamp(29px,8vw,50px);letter-spacing:.10em;color:#f4f8ff;text-shadow:0 3px 12px #0b142dbf}
   p{margin:0;color:#edf3ff;font-size:15px;line-height:1.7;text-shadow:0 1px 3px #000a}
   button{margin-top:8px;font-size:19px;font-weight:800;padding:13px 36px;border:1px solid #fff0bd;border-radius:9px;
@@ -186,6 +204,14 @@
   <p id="best"></p>
   <button id="start" disabled>Loading…</button>
 </div>
+<div id="hangar" class="hidden" role="dialog" aria-labelledby="hangar-title">
+  <h2 id="hangar-title">HANGAR</h2>
+  <canvas id="hangar-view" aria-label="Plane preview. Drag to turn it."></canvas>
+  <section><h3>Plane color <span id="paint-name"></span></h3><div class="choices" id="paint-options"></div></section>
+  <section><h3>Scarf <span id="scarf-name"></span></h3><div class="choices" id="scarf-options"></div></section>
+  <section><h3>Pilot accessory <span id="accessory-name"></span></h3><div class="choices" id="accessory-options"></div></section>
+  <div id="hangar-actions"><button id="hangar-back" type="button">Back</button><button id="takeoff" type="button">Take Off</button></div>
+</div>
 
 <script>
   window.addEventListener('error',e=>{const m=document.getElementById('msg');if(m)m.innerHTML='Something went wrong<br><small>'+(e.message||'')+'</small>';});
@@ -202,6 +228,7 @@
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 const $=id=>document.getElementById(id);
 function isLocalTestHost({protocol,hostname}){
@@ -1135,6 +1162,7 @@ function makePlane(o,detail=true){
     for(const sx of sides){const gg=new THREE.Mesh(new THREE.TorusGeometry(.075,.025,8,16),dark);gg.position.set(sx*.09,1.0,.04);g.add(gg);}
     const scarf=new THREE.Mesh(new THREE.BoxGeometry(.08,.05,1.1),std(o.scarf,0,.8));
     scarf.name='scarf';scarf.position.set(.14,.8,.85);g.add(scarf);
+    if(o.accessories)g.add(makePilotAccessories(dark));
   }
   g.add(can);
   // propeller
@@ -1142,7 +1170,59 @@ function makePlane(o,detail=true){
   const sp=new THREE.SphereGeometry(.32,segments,12).scale(1,1,1.72);
   const spin=new THREE.Mesh(sp,std(o.spinner??o.accent,.59,.31));spin.name='spinner';spin.position.z=-4.30;g.add(spin);
   g.add(prop);
+  // Plain property, not userData: Object3D.clone() JSON-copies userData.
+  g.paintMaterials={body,accent,spinner:spin.material};
   return g;
+}
+// Hangar accessories sit on the pilot's head (centre 0,.93,.26; the pilot faces -z).
+// Each one is a named group, so batchAirframe and the heat contour leave them alone.
+function makePilotAccessories(dark){
+  const root=new THREE.Group();root.name='pilot-accessories';
+  const item=id=>{const group=new THREE.Group();group.name='accessory-'+id;group.visible=false;root.add(group);return group;};
+  const mesh=(geometry,material,x,y,z)=>{const m=new THREE.Mesh(geometry,material);m.position.set(x,y,z);return m;};
+  // sunglasses
+  const shades=item('sunglasses'),lens=std(0x111318,.9,.12);
+  for(const sx of sides){
+    const l=mesh(new THREE.SphereGeometry(.088,16,10),lens,sx*.098,.92,.02);l.scale.set(1.15,.78,.38);shades.add(l);
+    const arm=mesh(new THREE.BoxGeometry(.018,.018,.24),dark,sx*.2,.94,.13);shades.add(arm);
+  }
+  shades.add(mesh(new THREE.BoxGeometry(.08,.02,.02),dark,0,.945,.01));
+  // crown
+  const crown=item('crown'),gold=std(0xffc83d,.9,.22),ruby=std(0xd6204e,.3,.2);
+  const band=mesh(new THREE.CylinderGeometry(.19,.17,.12,20,1,true),gold,0,1.2,.27);band.material.side=THREE.DoubleSide;crown.add(band);
+  for(let i=0;i<5;i++){
+    const a=i/5*Math.PI*2;
+    crown.add(mesh(new THREE.ConeGeometry(.05,.13,8),gold,Math.sin(a)*.18,1.32,.27+Math.cos(a)*.18));
+    crown.add(mesh(new THREE.SphereGeometry(.028,8,6),ruby,Math.sin(a)*.19,1.2,.27+Math.cos(a)*.19));
+  }
+  crown.scale.setScalar(1.15);crown.position.set(0,-.18,-.04);
+  // ribbon bow at the back of the helmet, facing the chase camera
+  const bow=item('ribbon'),satin=std(0xff5fa2,.1,.45);
+  for(const sx of sides){
+    const lobe=mesh(new THREE.ConeGeometry(.12,.2,4),satin,sx*.12,1.1,.53);
+    lobe.rotation.z=sx*Math.PI/2;lobe.scale.set(1,1,.45);bow.add(lobe);
+  }
+  bow.add(mesh(new THREE.SphereGeometry(.055,10,8),satin,0,1.1,.54));
+  // party hat
+  const hat=item('party-hat');
+  const stripes=new THREE.CanvasTexture((()=>{
+    const c=document.createElement('canvas');c.width=64;c.height=64;const x=c.getContext('2d');
+    const colors=['#4cc9f0','#f72585','#ffd60a','#7c3aed'];
+    for(let i=0;i<8;i++){x.fillStyle=colors[i%4];x.fillRect(0,i*8,64,8);}
+    return c;
+  })());
+  stripes.colorSpace=THREE.SRGBColorSpace;
+  const cone=mesh(new THREE.ConeGeometry(.15,.38,20),new THREE.MeshStandardMaterial({map:stripes,metalness:.1,roughness:.6}),0,1.34,.3);
+  cone.rotation.x=.18;hat.add(cone);
+  hat.add(mesh(new THREE.SphereGeometry(.055,10,8),std(0xffffff,0,.9),0,1.53,.34));
+  // flower tucked over the right ear
+  const flower=item('flower'),petal=std(0xffffff,0,.6),centre=std(0xffc300,.1,.5);
+  for(let i=0;i<6;i++){
+    const a=i/6*Math.PI*2;
+    const p=mesh(new THREE.SphereGeometry(.055,10,8),petal,.26,1.05+Math.sin(a)*.07,.3+Math.cos(a)*.07);p.scale.set(.45,1,1);flower.add(p);
+  }
+  flower.add(mesh(new THREE.SphereGeometry(.045,10,8),centre,.285,1.05,.3));
+  return root;
 }
 const biplaneWingY=1.48;
 const wingStrutGeometry=new THREE.BoxGeometry(.18,1.78,.33);
@@ -2361,8 +2441,10 @@ const showBest=()=>$('best').textContent=best?`HIGH SCORE: ${best}`:'';showBest(
 const playerHeatGlow={value:0};
 const player={x:0,y:flightEntryY,tx:0,ty:flightEntryY,roll:0,pitch:0,mesh:batchAirframe(makePlane({
   body:0xc9ced6,accent:0x7c3aed,scarf:0xd62828,spinner:0x7c3aed,metal:.85,rough:.28,logo:playerLogo,
-  heatGlow:playerHeatGlow
+  heatGlow:playerHeatGlow,accessories:true
 }))};
+// The hangar preview shares geometry and materials with the player plane, so paint changes reach both.
+const hangarPlane=player.mesh.clone();
 player.prop=player.mesh.getObjectByName('propeller');
 player.scarf=player.mesh.getObjectByName('scarf');
 const playerHeatHalo=new THREE.Sprite(new THREE.SpriteMaterial({
@@ -2908,7 +2990,131 @@ function finishTakeoff(){
   inv=0;state='play';
   reticle.style.display='block';fb.style.display='block';
 }
-$('start').onclick=startFlight;
+$('start').onclick=()=>mineCourseTest?startFlight():openHangar();
+
+// ---------- hangar: plane paint and pilot look ----------
+const planePaints=[
+  {id:'silver',name:'Silver Violet',body:0xc9ced6,accent:0x7c3aed},
+  {id:'crimson',name:'Crimson',body:0xc8323a,accent:0xf3ead7},
+  {id:'navy',name:'Navy Gold',body:0x2b4a7a,accent:0xf2b134},
+  {id:'sunshine',name:'Sunshine',body:0xf2c230,accent:0x23262e},
+  {id:'sakura',name:'Sakura',body:0xf2a7c3,accent:0xffffff},
+  {id:'sky',name:'Sky Blue',body:0x7fc4ef,accent:0xffffff},
+  {id:'jungle',name:'Jungle',body:0x56774a,accent:0xd9472b},
+  {id:'midnight',name:'Midnight',body:0x2a2d34,accent:0xe63946}
+];
+const scarfColors=[
+  {id:'red',name:'Red',color:0xd62828},{id:'white',name:'White',color:0xf4f4f4},
+  {id:'blue',name:'Blue',color:0x2563eb},{id:'yellow',name:'Yellow',color:0xfacc15},
+  {id:'pink',name:'Pink',color:0xf472b6},{id:'purple',name:'Purple',color:0x7c3aed},
+  {id:'green',name:'Green',color:0x22c55e},{id:'black',name:'Black',color:0x222222}
+];
+const pilotAccessories=[
+  {id:'none',name:'None',icon:'✖'},{id:'sunglasses',name:'Sunglasses',icon:'🕶️'},
+  {id:'crown',name:'Crown',icon:'👑'},{id:'ribbon',name:'Ribbon',icon:'🎀'},
+  {id:'party-hat',name:'Party Hat',icon:'🥳'},{id:'flower',name:'Flower',icon:'🌼'}
+];
+const lookStorageKey='skyPilot3DLook';
+const pilotLook={paint:'silver',scarf:'red',accessory:'none'};
+try{
+  const saved=JSON.parse(localStorage.getItem(lookStorageKey));
+  if(saved)for(const key of Object.keys(pilotLook))if(typeof saved[key]==='string')pilotLook[key]=saved[key];
+}catch(_){}
+const pick=(list,id)=>list.find(option=>option.id===id)||list[0];
+const hex=n=>'#'+n.toString(16).padStart(6,'0');
+const hangarGroups=[
+  {key:'paint',list:planePaints,box:'paint-options',label:'paint-name',focus:0,
+    style:o=>`--c:linear-gradient(135deg,${hex(o.body)} 0 58%,${hex(o.accent)} 58%)`},
+  {key:'scarf',list:scarfColors,box:'scarf-options',label:'scarf-name',focus:1,style:o=>`--c:${hex(o.color)}`},
+  {key:'accessory',list:pilotAccessories,box:'accessory-options',label:'accessory-name',focus:1}
+];
+let hangarFocusTarget=0;
+function applyLook(){
+  const paint=pick(planePaints,pilotLook.paint),scarf=pick(scarfColors,pilotLook.scarf);
+  const paints=player.mesh.paintMaterials;
+  paints.body.color.setHex(paint.body);paints.accent.color.setHex(paint.accent);paints.spinner.color.setHex(paint.accent);
+  // Wreckage pieces take these colours when the plane is shot down.
+  player.mesh.userData.bodyColor=paint.body;player.mesh.userData.accentColor=paint.accent;
+  player.scarf.material.color.setHex(scarf.color);
+  const accessory='accessory-'+pick(pilotAccessories,pilotLook.accessory).id;
+  for(const plane of [player.mesh,hangarPlane])
+    for(const item of plane.getObjectByName('pilot-accessories').children)item.visible=item.name===accessory;
+  for(const group of hangarGroups){
+    const chosen=pick(group.list,pilotLook[group.key]);
+    $(group.label).textContent=chosen.name;
+    for(const button of $(group.box).children)button.setAttribute('aria-pressed',button.dataset.id===chosen.id);
+  }
+}
+for(const group of hangarGroups){
+  const box=$(group.box);
+  for(const option of group.list){
+    const button=document.createElement('button');
+    button.type='button';button.dataset.id=option.id;button.setAttribute('aria-label',option.name);button.title=option.name;
+    if(group.style){button.className='swatch';button.style.cssText=group.style(option);}
+    else{button.className='accessory';button.textContent=option.icon;}
+    button.onclick=()=>{
+      pilotLook[group.key]=option.id;hangarFocusTarget=group.focus;applyLook();
+      try{localStorage.setItem(lookStorageKey,JSON.stringify(pilotLook));}catch(_){}
+    };
+    box.appendChild(button);
+  }
+}
+applyLook();
+
+const hangar=$('hangar'),hangarView=$('hangar-view');
+const hangarPreviewProp=hangarPlane.getObjectByName('propeller');
+let hangarRenderer=null,hangarScene,hangarCamera,hangarLoop=0,hangarLast=0,hangarYaw=Math.PI*.78,hangarFocus=0,hangarDrag=null;
+const hangarTarget=new THREE.Vector3();
+function setupHangarView(){
+  hangarRenderer=new THREE.WebGLRenderer({canvas:hangarView,antialias:true,alpha:true});
+  hangarRenderer.setPixelRatio(Math.min(window.devicePixelRatio||1,2));
+  hangarRenderer.toneMapping=THREE.ACESFilmicToneMapping;hangarRenderer.toneMappingExposure=.9;
+  hangarRenderer.outputColorSpace=THREE.SRGBColorSpace;
+  hangarScene=new THREE.Scene();
+  const pmremHangar=new THREE.PMREMGenerator(hangarRenderer);
+  hangarScene.environment=pmremHangar.fromScene(new RoomEnvironment(),.04).texture;pmremHangar.dispose();
+  const keyLight=new THREE.DirectionalLight(0xfff4e0,1.8);keyLight.position.set(6,10,5);
+  hangarScene.add(keyLight,new THREE.HemisphereLight(0xd8e8ff,0x40465a,.7),hangarPlane);
+  hangarCamera=new THREE.PerspectiveCamera(34,1,.1,200);
+}
+function drawHangar(now){
+  if(hangar.classList.contains('hidden')){hangarLoop=0;return;}
+  hangarLoop=requestAnimationFrame(drawHangar);
+  const dt=Math.min(.05,hangarLast?(now-hangarLast)/1000:0);hangarLast=now;
+  const w=hangarView.clientWidth,h=hangarView.clientHeight;
+  if(!w||!h)return;
+  const size=hangarRenderer.getSize(tmpHangarSize);
+  if(size.x!==w||size.y!==h){hangarRenderer.setSize(w,h,false);hangarCamera.aspect=w/h;hangarCamera.updateProjectionMatrix();}
+  if(!hangarDrag&&!reducedMotion.matches)hangarYaw+=.35*dt;
+  hangarFocus+=(hangarFocusTarget-hangarFocus)*Math.min(1,dt*4);
+  if(hangarPreviewProp)hangarPreviewProp.rotation.z+=dt*(reducedMotion.matches?2:18);
+  // Orbit the whole plane, or close in on the pilot after a pilot option is picked.
+  const f=ss(0,1,hangarFocus),wide=w/h<1.3?1.25:1;
+  const radius=THREE.MathUtils.lerp(15.5*wide,3.4,f),height=THREE.MathUtils.lerp(5,1.5,f);
+  hangarTarget.set(0,THREE.MathUtils.lerp(.1,1.02,f),THREE.MathUtils.lerp(0,.26,f));
+  hangarCamera.position.set(hangarTarget.x+Math.sin(hangarYaw)*radius,hangarTarget.y+height,hangarTarget.z+Math.cos(hangarYaw)*radius);
+  hangarCamera.lookAt(hangarTarget);
+  hangarRenderer.render(hangarScene,hangarCamera);
+}
+const tmpHangarSize=new THREE.Vector2();
+hangarView.addEventListener('pointerdown',e=>{hangarDrag={x:e.clientX,id:e.pointerId};hangarView.setPointerCapture(e.pointerId);});
+hangarView.addEventListener('pointermove',e=>{
+  if(!hangarDrag||e.pointerId!==hangarDrag.id)return;
+  hangarYaw-=(e.clientX-hangarDrag.x)*.012;hangarDrag.x=e.clientX;
+});
+for(const type of ['pointerup','pointercancel'])hangarView.addEventListener(type,()=>{hangarDrag=null;});
+function openHangar(){
+  $('ui').classList.add('hidden');hangar.classList.remove('hidden');
+  hangarFocusTarget=hangarFocus=0;
+  // The main game scene keeps the player plane; the preview borrows its clone only.
+  if(!hangarRenderer)setupHangarView();
+  hangarLast=0;
+  if(!hangarLoop)hangarLoop=requestAnimationFrame(drawHangar);
+  $('takeoff').focus({preventScroll:true});
+}
+function closeHangar(){hangar.classList.add('hidden');}
+$('takeoff').onclick=()=>{closeHangar();startFlight();};
+$('hangar-back').onclick=()=>{closeHangar();$('ui').classList.remove('hidden');};
 
 // ---------- spawning ----------
 const enemyVariants=[
@@ -4478,7 +4684,7 @@ if(mineCourseTest){
   $('msg').innerHTML='Medium difficulty. Shoot or dodge the mines and clear every ring.<br>Drag to steer and hold <b>FIRE</b>.<br>PC: arrows or WASD to fly, Space or click to fire.';
   $('best').hidden=true;
 }
-$('start').disabled=false;$('start').textContent=mineCourseTest?'Start Course':'Take Off';
+$('start').disabled=false;$('start').textContent=mineCourseTest?'Start Course':'Start';
 </script>
 </body>
 </html>
