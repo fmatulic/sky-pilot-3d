@@ -174,7 +174,7 @@
 </div>
 <div id="reticle"></div>
 <div id="rocket-target" aria-hidden="true" hidden></div>
-<template id="warship-marker-template"><div class="warship-marker" aria-hidden="true" hidden><span></span><i><b></b></i><small></small><em hidden></em></div></template>
+<template id="warship-marker-template"><div class="warship-marker" aria-hidden="true" hidden><i><b></b></i><small></small><em hidden></em></div></template>
 <div id="pickup-cue" aria-hidden="true" hidden></div>
 <div id="hit"></div>
 <div id="point-popups" aria-hidden="true"></div>
@@ -224,6 +224,7 @@
 <script src="./assets/jmec-logo.js"></script>
 <script src="./assets/well-done-portrait.js"></script>
 <script src="./assets/nele-portrait.js"></script>
+<script src="./assets/corridor-flight.js"></script>
 <script type="module">
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
@@ -238,9 +239,14 @@ function isLocalTestHost({protocol,hostname}){
   return first===127||first===10||(first===172&&second>=16&&second<=31)||(first===192&&second===168);
 }
 const localTestsEnabled=isLocalTestHost(location);
-const mineCourseTest=localTestsEnabled&&new URLSearchParams(location.search).get('test')==='balloon-mines';
+const testParams=localTestsEnabled?new URLSearchParams(location.search):null;
+const localTest=testParams?.get('test');
+const mineCourseTest=localTest==='balloon-mines',bandTest=localTest==='corridor-bands';
+const corridorTest=localTest==='corridor'||bandTest;
+const corridorTestVisit=corridorTest?THREE.MathUtils.clamp(Math.trunc(Number(testParams.get('visit')))||1,1,12):1;
 const mobile=matchMedia('(pointer: coarse)').matches;
 const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
+const XB=22,YMIN=12,YMAX=46,KEY_STEER_SPEED=40;
 let W=innerWidth,H=innerHeight;
 
 // ---------- renderer / scene ----------
@@ -340,6 +346,19 @@ function surfaceTexture(){
   return texture;
 }
 const sceneryDetail=surfaceTexture();
+
+async function loadCorridorModel(){
+  const {GLTFLoader}=await import('three/addons/loaders/GLTFLoader.js');
+  const loader=new GLTFLoader();
+  if(location.protocol==='file:'){
+    const bytes=await loadLocalBinary('./assets/corridor-preview/corridor-local.js','skyPilotCorridor');
+    if(!bytes)throw new Error('The local corridor model is missing');
+    return loader.parseAsync(bytes,'');
+  }
+  return loader.loadAsync(new URL('./assets/corridor-preview/corridor.glb',import.meta.url).href);
+}
+const passage=createCorridorFlight(THREE,scene,renderer,camera,loadCorridorModel,sceneryDetail,mergeGeometries,{maxX:XB,minY:YMIN,maxY:YMAX});
+const passageBounds={value:new THREE.Vector2(1,0)};
 
 // Four shaded cumulus silhouettes share one mipmapped texture and one draw call.
 const cloudTex=paintedTexture(512,256,ctx=>{
@@ -649,7 +668,7 @@ const terrainSlots=[0,1].map(i=>{
   return {shape,color};
 });
 const terrainUniforms=THREE.UniformsUtils.clone(THREE.UniformsLib.fog);
-Object.assign(terrainUniforms,{fromSlot:{value:0},toSlot:{value:0},front:{value:sceneryEntrance},blendWidth:{value:sceneryBlendWidth},
+Object.assign(terrainUniforms,{passageBounds,fromSlot:{value:0},toSlot:{value:0},front:{value:sceneryEntrance},blendWidth:{value:sceneryBlendWidth},
   lightStrength:{value:new THREE.Vector2(1,1)},surface:{value:sceneryDetail},
   sunDirection:{value:sun},sunColor:{value:dl.color},ambientColor:{value:hemisphere.color}});
 const terrainMaterial=new THREE.ShaderMaterial({
@@ -659,11 +678,18 @@ const terrainMaterial=new THREE.ShaderMaterial({
     attribute vec4 terrainShape0,terrainShape1;
     attribute vec3 terrainColor0,terrainColor1;
     uniform float fromSlot,toSlot,front,blendWidth;
+    uniform vec2 passageBounds;
     varying vec3 groundColor,groundNormal,groundPosition;
     void main(){
-      float sweep=smoothstep(-blendWidth,blendWidth,front-(position.z+modelMatrix[3].z));
+      float worldZ=position.z+modelMatrix[3].z;
+      float sweep=smoothstep(-blendWidth,blendWidth,front-worldZ);
       float blend=mix(fromSlot,toSlot,sweep);
       vec4 shape=mix(terrainShape0,terrainShape1,blend);
+      // Bury the riverbanks under the tunnel, tapering back to the original
+      // terrain at each mouth. Clipping the banks leaves floating cliff faces.
+      float depth=min(worldZ-passageBounds.x,passageBounds.y-worldZ);
+      float excavation=smoothstep(0.0,170.0,depth)*(1.0-smoothstep(52.0,115.0,abs(position.x)));
+      shape.x=mix(shape.x,-110.0,excavation);
       groundNormal=shape.yzw;
       groundColor=mix(terrainColor0,terrainColor1,blend);
       groundPosition=vec3(position.x,shape.x,position.z);
@@ -702,6 +728,7 @@ const terrainMaterial=new THREE.ShaderMaterial({
 const chunks=[0,-L,-2*L].map(z=>{const m=new THREE.Mesh(terrainGeometry,terrainMaterial);m.position.z=z;scene.add(m);return{m,z};});
 const waterUniforms=THREE.UniformsUtils.clone(THREE.UniformsLib.fog);
 Object.assign(waterUniforms,{
+  passageBounds,
   surface:{value:sceneryDetail},waterColor:{value:new THREE.Color(0x1c4a66)},
   skyColor:{value:scene.fog.color},sunColor:{value:dl.color},sunDirection:{value:sun},
   lightStrength:{value:terrainUniforms.lightStrength.value},
@@ -725,7 +752,11 @@ const water=new THREE.Mesh(new THREE.PlaneGeometry(4000,4000),new THREE.ShaderMa
     uniform vec3 waterColor,skyColor,sunColor,sunDirection;
     uniform vec2 lightStrength;
     uniform float rippleTime,travel,roughness,reflection;
+    uniform vec2 passageBounds;
     void main(){
+      // The rock floor rises through the river before hiding the water beneath
+      // the hall's reflected ceiling. Keep the shoreline at each mouth intact.
+      if(abs(waterPoint.x)<65.0 && waterPoint.z>passageBounds.x+140.0 && waterPoint.z<passageBounds.y-140.0)discard;
       vec2 waterXZ=waterPoint.xz-vec2(0.0,travel);
       vec2 uv=waterXZ*vec2(.050,.065)+vec2(.035,-.081)*rippleTime;
       vec3 detail=texture2D(surface,uv).rgb;
@@ -758,6 +789,8 @@ function terrainHeight(region,x,z){
   return -10+ss(29,51,Math.abs(x))*(height+ridges);
 }
 function surfaceHeightAt(x,z){
+  const floor=passage.ground(x,z);
+  if(floor!==null)return floor;
   const waterline=water.position.y;
   if(Math.abs(x)>terrainHalfWidth)return waterline;
   let left=0,right=terrainCols;
@@ -824,6 +857,11 @@ const startingTerrain=(()=>{
   return {shape:data.shape.array.slice(),color:data.color.array.slice()};
 })();
 
+const outdoorFog=scene.fog.color.clone(),indoorFog=new THREE.Color(0x928e90);
+const outdoorSunColor=dl.color.clone(),outdoorAmbientColor=hemisphere.color.clone();
+const indoorSunColor=new THREE.Color(0xffeedc),indoorAmbientColor=new THREE.Color(0xe4e4f0);
+const indoorLightPosition=new THREE.Vector3(-26,88,25);
+let outdoorSun=dl.intensity,outdoorAmbient=hemisphere.intensity;
 function applyAtmosphere(from,to,blend){
   const lerp=THREE.MathUtils.lerp;
   sun.lerpVectors(from.sun,to.sun,blend).normalize();
@@ -837,23 +875,41 @@ function applyAtmosphere(from,to,blend){
   eveningSky.eveningGlow.value=lerp(from.glow,to.glow,blend);
   eveningSky.horizonColor.value.copy(from.horizon).lerp(to.horizon,blend);
   eveningSky.zenithColor.value.copy(from.zenith).lerp(to.zenith,blend);
-  scene.fog.color.copy(from.fog).lerp(to.fog,blend);
+  outdoorFog.copy(from.fog).lerp(to.fog,blend);
+  scene.fog.color.copy(outdoorFog);
   waterUniforms.waterColor.value.copy(from.water).lerp(to.water,blend);
   waterUniforms.roughness.value=lerp(from.roughness,to.roughness,blend);
   waterUniforms.reflection.value=lerp(from.reflection,to.reflection,blend);
   hemisphere.color.copy(from.ambient).lerp(to.ambient,blend);
   dl.color.copy(from.light).lerp(to.light,blend);
+  outdoorAmbientColor.copy(hemisphere.color);outdoorSunColor.copy(dl.color);
   dl.position.copy(sun).multiplyScalar(100);
   const ambientStrength=lerp(from.ambientStrength,to.ambientStrength,blend);
   const sunStrength=lerp(from.sunStrength,to.sunStrength,blend);
-  hemisphere.intensity=.9*ambientStrength;
-  dl.intensity=3*sunStrength;
+  hemisphere.intensity=outdoorAmbient=.9*ambientStrength;
+  dl.intensity=outdoorSun=3*sunStrength;
   terrainUniforms.lightStrength.value.set(ambientStrength,sunStrength);
   sceneryClouds=lerp(from.clouds,to.clouds,blend);
   cloudBatch.tint.copy(hemisphere.color).lerp(dl.color,.29);
   waterSpray.batch.tint.copy(hemisphere.color).lerp(dl.color,.34);
   waterFoam.batch.tint.copy(waterSpray.batch.tint);
   shipWake.tint.copy(waterSpray.batch.tint);
+}
+function syncPassageEnvironment(){
+  const cover=passage.cover,outsideVisible=!passage.enclosed;
+  scene.fog.color.copy(outdoorFog).lerp(indoorFog,cover);
+  scene.fog.near=THREE.MathUtils.lerp(160,350,cover);
+  scene.fog.far=THREE.MathUtils.lerp(1150,1050,cover);
+  dl.intensity=THREE.MathUtils.lerp(outdoorSun,1.15,cover);
+  hemisphere.intensity=THREE.MathUtils.lerp(outdoorAmbient,1.2,cover);
+  dl.color.copy(outdoorSunColor).lerp(indoorSunColor,cover);
+  hemisphere.color.copy(outdoorAmbientColor).lerp(indoorAmbientColor,cover);
+  dl.position.copy(sun).multiplyScalar(100).lerp(indoorLightPosition,cover);
+  sky.visible=water.visible=outsideVisible;
+  scene.background=outsideVisible?null:scene.fog.color;
+  for(const chunk of chunks)chunk.m.visible=outsideVisible;
+  if(passage.active)passageBounds.value.set(passage.exitZ,passage.mouthZ);
+  else passageBounds.value.set(1,0);
 }
 function resetScenery(){
   if(sceneryStep>0){
@@ -866,10 +922,10 @@ function resetScenery(){
   applyAtmosphere(sceneryRegions[0],sceneryRegions[0],0);
 }
 function prepareScenery(){
-  if(state!=='play'||paused||sceneryTransition)return;
+  if(state!=='play'||paused||sceneryTransition||passage.exiting)return;
   const next=sceneryStep+1;
   const threshold=sceneryThresholds[next]??sceneryThresholds.at(-1)+(next-sceneryThresholds.length+1)*7000;
-  if(score<threshold-sceneryLeadScore)return;
+  if(!passage.active&&score<threshold-sceneryLeadScore)return;
   const slot=1-scenerySlot,region=sceneryAt(next);
   if(!terrainJob)terrainJob={data:terrainSlots[slot],region,row:0};
   // Spread mesh generation across displayed frames and upload only once it is ready.
@@ -878,7 +934,18 @@ function prepareScenery(){
     writeTerrainRow(terrainJob);
     if(performance.now()>=deadline)break;
   }
-  if(terrainJob.row<=terrainRows||score<threshold)return;
+  if(terrainJob.row<=terrainRows)return;
+  if(passage.active){
+    // The next outdoor region must be ready beyond the corridor's band section.
+    if(!passage.canPlanExit)return;
+    terrainJob.data.shape.needsUpdate=true;terrainJob.data.color.needsUpdate=true;
+    terrainUniforms.fromSlot.value=terrainUniforms.toSlot.value=scenerySlot=slot;
+    sceneryStep=next;terrainJob=null;
+    applyAtmosphere(region,region,0);
+    passage.planExit();
+    return;
+  }
+  if(score<threshold)return;
   terrainJob.data.shape.needsUpdate=true;terrainJob.data.color.needsUpdate=true;
   sceneryTransition={from:sceneryAt(sceneryStep),to:region,slot};
   terrainJob=null;
@@ -1677,15 +1744,15 @@ function cloneWarshipModel({mesh}){
   return {mesh:copy,turret,barrels:turret.getObjectByName('ship-barrels'),charge:turret.getObjectByName('ship-charge')};
 }
 const warshipTypes=[
-  {kind:'gunboat',label:'GUNBOAT',hull:0x537169,scale:[.66,.70,.67],speed:17,hp:8,points:200,
+  {kind:'gunboat',hull:0x537169,scale:[.66,.70,.67],speed:17,hp:8,points:200,
     damageSites:[[1.22,2.95,-3.35]],
     attackRange:-298,windup:.23,fireEvery:2.12,minFire:1.55,roundSpeed:124,
     burst:3,burstGap:.18,salvo:[[0,0,0]],gunRate:1.31,gunVolume:.52,sinkTime:2.65,floodAt:.64},
-  {kind:'patrol',label:'PATROL SHIP',hull:0x536c7c,scale:[1,1,1],speed:8,hp:14,points:350,
+  {kind:'patrol',hull:0x536c7c,scale:[1,1,1],speed:8,hp:14,points:350,
     damageSites:[[-1.65,4.1,1.4],[1.7,3.15,-4.1]],
     attackRange:-315,windup:.36,fireEvery:2.65,minFire:1.55,roundSpeed:109,
     salvo:[[-.52,0,0],[.52,5.5,0]],gunRate:1,gunVolume:1,sinkTime:3.3,floodAt:.7},
-  {kind:'heavy',label:'HEAVY WARSHIP',hull:0x424e60,scale:[1.4,1.28,1.54],speed:3,hp:28,points:650,
+  {kind:'heavy',hull:0x424e60,scale:[1.4,1.28,1.54],speed:3,hp:28,points:650,
     damageSites:[[-2,3.7,3.65],[1.8,4.65,-3.12],[-1.2,2.55,-8.35]],
     attackRange:-355,windup:.53,fireEvery:3.25,minFire:2.22,roundSpeed:91,
     salvo:[[-.52,-13,1.4],[-.52,-6.5,-1.4],[.52,0,0],[.52,6.5,-1.4],[.52,13,1.4]],
@@ -2059,7 +2126,7 @@ function selectSoundClip(cue){
 }
 const cannonRates=[.97,1.02,1,1.045,.99];
 const effectsURL=new URL('./audio/game-effects.wav',import.meta.url);
-const combatMusic=['targetInRange','mainframe','flightByte'];
+const combatMusic=['targetInRange','flightByte'];
 const musicCues={
   targetInRange:{file:'tron/target-in-range.mp3',level:.50},
   mainframe:{file:'tron/the-mainframe.mp3',level:.57},
@@ -2088,19 +2155,19 @@ function loadVolumes(){
   }catch(_){}
   return volumes;
 }
-function loadLocalEffects(){
-  // A classic script can load from a local file where fetch cannot read the WAV.
+function loadLocalBinary(path,key){
+  // A classic script can load embedded bytes when opening the game from disk.
   return new Promise(resolve=>{
     const script=document.createElement('script');
-    script.src=new URL('./audio/effects-local.js',import.meta.url);
+    script.src=new URL(path,import.meta.url);
     const finish=bytes=>{
-      delete window.skyPilotLocalSoundBank;
+      delete window[key];
       script.remove();
       resolve(bytes);
     };
     script.onload=()=>{
       try{
-        const binary=atob(window.skyPilotLocalSoundBank);
+        const binary=atob(window[key]);
         const bytes=new Uint8Array(binary.length);
         for(let i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);
         finish(bytes.buffer);
@@ -2119,8 +2186,8 @@ class FlightAudio {
   musicTracks=[];
   activeMusic=null;
   musicMode='combat';
-  combatIndex=0;
-  musicPositions=new Map();
+  combatCue=combatMusic[0];
+  musicPositions={};
   musicTimer=null;
   musicRequest=null;
   musicGain=null;
@@ -2134,7 +2201,10 @@ class FlightAudio {
   nextCannon=0;
 
   get desiredCue(){
-    return this.musicMode==='combat'?combatMusic[this.combatIndex]:this.musicMode;
+    return this.musicMode==='combat'?this.combatCue:this.musicMode;
+  }
+  get nextCombatCue(){
+    return combatMusic[(combatMusic.indexOf(this.combatCue)+1)%combatMusic.length];
   }
   setVolume(channel,value){
     if(this.volumes[channel]===value)return;
@@ -2145,7 +2215,7 @@ class FlightAudio {
   }
   preloadEffects(){
     if(!AudioContextClass||this.effects||this.effectsRequest)return;
-    this.effectsRequest=localGame?loadLocalEffects():fetch(effectsURL)
+    this.effectsRequest=localGame?loadLocalBinary('./audio/effects-local.js','skyPilotLocalSoundBank'):fetch(effectsURL)
       .then(response=>response.ok?response.arrayBuffer():null).catch(()=>null);
   }
   createMixer(){
@@ -2153,7 +2223,8 @@ class FlightAudio {
       const media=new Audio();
       media.preload='none';
       media.volume=0;
-      const track={media,cue:null,gain:null,fade:null};
+      const track={media,cue:null,gain:null,fade:null,started:false,resumeAt:null};
+      media.addEventListener('loadedmetadata',()=>this.restoreMusicPosition(track));
       media.addEventListener('timeupdate',()=>this.prepareNextCombat(track));
       media.addEventListener('ended',()=>this.advanceCombatMusic(track));
       return track;
@@ -2211,34 +2282,44 @@ class FlightAudio {
   loadCue(track,cue,preload='none'){
     this.fadeMusic(track,0,0);
     const {media}=track;
+    track.resumeAt=this.musicPositions[cue]??0;
     if(track.cue!==cue){
       track.cue=cue;
       media.preload=preload;
-      media.loop=cue==='balloons'||cue==='bomber';
+      media.loop=!combatMusic.includes(cue);
       media.src=new URL(musicCues[cue].file,musicDirectory);
+    }else if(media.readyState>=HTMLMediaElement.HAVE_METADATA){
+      this.restoreMusicPosition(track);
     }
-    const position=this.musicPositions.get(cue)??0;
+  }
+  restoreMusicPosition(track){
+    if(track.resumeAt===null)return;
+    const {media,resumeAt}=track;
+    const position=resumeAt>=media.duration?0:resumeAt;
     if(media.currentTime!==position)media.currentTime=position;
+    track.resumeAt=null;
   }
   prepareNextCombat(track){
     const {media,cue}=track;
     if(!this.flying||this.paused||this.musicMode!=='combat'||track!==this.activeMusic||cue!==this.desiredCue
       ||this.musicTimer!==null||this.musicRequest||!Number.isFinite(media.duration)
       ||media.duration-media.currentTime>combatPreloadLead)return;
-    const next=combatMusic[(this.combatIndex+1)%combatMusic.length];
+    const next=this.nextCombatCue;
     const spare=this.musicTracks.find(candidate=>candidate!==track);
     if(spare.cue!==next)this.loadCue(spare,next,'auto');
     else spare.media.preload='auto';
   }
   advanceCombatMusic(track){
-    if(!this.flying||!track.media.ended||track.cue!==combatMusic[this.combatIndex])return;
-    this.musicPositions.delete(track.cue);
-    this.combatIndex=(this.combatIndex+1)%combatMusic.length;
+    if(!this.flying||!track.started||!track.media.ended||track.cue!==this.combatCue)return;
+    this.musicPositions[track.cue]=0;
+    this.combatCue=this.nextCombatCue;
     this.transitionMusic();
   }
   retireMusic(track){
-    if(!track.media.paused&&!track.media.ended&&track.cue!=='bomber')
-      this.musicPositions.set(track.cue,track.media.currentTime);
+    if(track.started&&Number.isFinite(track.media.currentTime)){
+      this.musicPositions[track.cue]=track.media.ended?0:track.media.currentTime;
+    }
+    track.started=false;
     track.media.pause();
     this.fadeMusic(track,0,0);
   }
@@ -2269,6 +2350,7 @@ class FlightAudio {
       if(this.musicRequest!==request)return;
       this.musicRequest=null;
       this.activeMusic=track;
+      track.started=true;
       if(outgoing.media.paused||outgoing.media.ended){
         this.retireMusic(outgoing);
         this.fadeMusic(track,musicCues[cue].level,.08);
@@ -2299,8 +2381,10 @@ class FlightAudio {
   playActiveMusic(duration){
     const track=this.activeMusic,cue=track.cue;
     track.media.play().then(()=>{
-      if(this.flying&&!this.paused&&this.activeMusic===track&&track.cue===cue)
+      if(this.flying&&!this.paused&&this.activeMusic===track&&track.cue===cue){
+        track.started=true;
         this.fadeMusic(track,musicCues[cue].level,duration);
+      }
     }).catch(()=>{});
   }
   pauseMusic(){
@@ -2335,24 +2419,23 @@ class FlightAudio {
   startFlight(mode='combat'){
     if(!this.musicTracks.length)this.createMixer();
     this.pauseMusic();
+    this.combatCue=combatMusic[0];
+    this.musicPositions={};
     this.flying=true;
     this.paused=false;
     this.nextCannon=0;
-    this.musicPositions.clear();
     this.musicMode=mode;
-    this.combatIndex=0;
     const [track,spare]=this.musicTracks;
     this.activeMusic=track;
     this.loadCue(track,this.desiredCue);
     this.resumeOutput();
     if(mode!=='combat')return;
     // Unlock both reusable players during Take Off for per-element autoplay policies.
-    const next=combatMusic[1];
+    const next=this.nextCombatCue;
     this.loadCue(spare,next);
     spare.media.play().then(()=>{
       if(this.activeMusic!==spare&&this.musicRequest?.track!==spare&&spare.cue===next){
         spare.media.pause();
-        spare.media.currentTime=0;
       }
     }).catch(()=>{});
   }
@@ -2403,6 +2486,16 @@ class FlightAudio {
     // The engine recordings are already leveled below the one-shot cues.
     gain.gain.linearRampToValueAtTime(1,now+fadeIn);
     this.connectEffect(source,gain,emitter);
+    if(cue==='engine'){
+      if(!this.engineEcho){
+        this.engineEcho=context.createDelay(.15);
+        this.engineEcho.delayTime.value=.082;
+        this.echoGain=context.createGain();
+        this.echoGain.gain.value=0;
+        this.engineEcho.connect(this.echoGain).connect(this.effectsGain);
+      }
+      gain.connect(this.engineEcho);
+    }
     source.start(0,source.loopStart);
     return {source,gain};
   }
@@ -2430,6 +2523,11 @@ class FlightAudio {
   tuneEngine(pitch,roll,throttle=1){
     const engine=this.engine;
     if(!engine||this.paused||this.context.state!=='running')return;
+    const echo=Math.round(passage.cover*16)/100;
+    if(engine.echo!==echo){
+      engine.echo=echo;
+      this.echoGain.gain.setTargetAtTime(echo,this.context.currentTime,.12);
+    }
     // Climbing and banking load the propeller. A dive raises its pitch slightly.
     const rate=Math.round((.82+.18*throttle-.08*pitch-.036*Math.abs(roll))*1000)/1000;
     if(rate===engine.targetRate)return;
@@ -2589,16 +2687,19 @@ const warships=[];
 let shipTarget=null,rocketLock=null,shipSpawnT=8,shipEncounters=0;
 const bullets=[],ebul=[];
 let enemies=[],items=[];
-const XB=22,YMIN=12,YMAX=46,KEY_STEER_SPEED=40;
 const ENEMY_X_LIMIT=XB-1,DIVER_HIGH_Y=YMAX-2.5,DIVER_LOW_Y=19;
 const ENEMY_SPAWN_Z=-760,BOSS_SPAWN_Z=-900;
-const FIRST_COURSE_AFTER=36,COURSE_INTERVAL=50,COURSE_RESULT_TIME=1.55,COURSE_VICTORY_TIME=2.5;
+// Allow at least five seconds from the fighter spawn to a head-on collision.
+const MAX_ENEMY_APPROACH_SPEED=150;
+const COURSE_RESULT_TIME=1.55,COURSE_VICTORY_TIME=2.5;
 const COURSE_MUSIC_LEAD=2,COURSE_MUSIC_WAIT=4.5,COURSE_SPEED_RAMP=1.15;
 const COURSE_FIRST_RING_COUNT=8,COURSE_MAX_RING_COUNT=12,COURSE_DIFFICULTY_STEPS=6;
 const MAX_COURSE_MINES=COURSE_MAX_RING_COUNT-1;
 const COURSE_MINE_SCALE=2.55,COURSE_MINE_RADIUS=3.6,COURSE_MINE_IMPACT_RADIUS=5;
 const MINE_TEST_COURSE=4;
-let balloonCourse=null,combatUntilCourse=FIRST_COURSE_AFTER,coursesStarted=0;
+const COURSE_CAVE_CLEARANCE=635;
+let balloonCourse=null,coursesStarted=0,courseQueued=false;
+const balloonCoursePending=()=>courseQueued&&!weaponTestEnabled;
 function flightSpeed(){
   const course=balloonCourse;
   return !course||course.revealedAt===null?SPEED:THREE.MathUtils.lerp(SPEED,course.speed,ss(0,COURSE_SPEED_RAMP,t-course.revealedAt));
@@ -2753,7 +2854,7 @@ function clearShots(active,free){
   free.push(...active);
   active.length=0;
 }
-function clearWorld(){
+function clearAirCombat(){
   clearShots(bullets,freeBullets);
   clearShots(ebul,freeEnemyBullets);
   playerShots.count=0;playerShots.visible=false;playerShotGlow.commit(0);enemyShots.commit(0);
@@ -2762,10 +2863,13 @@ function clearWorld(){
   for(const e of enemies)if(!e.nosediving)releaseEnemy(e);
   for(const it of items)scene.remove(it.mesh);
   enemies=[];items=[];
-  if(boss){releaseBoss(boss);boss=null;}
-  flightAudio.stopBomberEngine();
   for(const dive of nosedives)dive.recycle(dive.plane);
   nosedives.length=0;
+}
+function clearWorld(){
+  passage.reset();clearAirCombat();
+  if(boss){releaseBoss(boss);boss=null;}
+  flightAudio.stopBomberEngine();
   bossBar.style.display='none';
   fire.clear();sparks.clear();smoke.clear();wreckSmoke.clear();bossBursts.length=0;
   waterSpray.clear();waterFoam.clear();
@@ -2792,7 +2896,7 @@ function reset(){
   nextBossScore=BOSS_FIRST_SCORE;bossCooldown=0;bossEncounters=0;
   fightersSpawned=0;killsSinceHeart=0;paperSpawnWait=PAPER_FIRST_SPAWN;
   shipSpawnT=8;shipEncounters=0;
-  combatUntilCourse=FIRST_COURSE_AFTER;coursesStarted=0;
+  courseQueued=false;coursesStarted=0;
   resetScenery();
   player.x=player.tx=0;player.y=player.ty=flightEntryY;player.roll=player.pitch=0;player.mesh.visible=true;
 }
@@ -2807,7 +2911,7 @@ const shipMarkerTemplate=$('warship-marker-template').content.firstElementChild;
 const availableShipMarkers=Array.from({length:MAX_WARSHIPS},()=>{
   const root=shipMarkerTemplate.cloneNode(true);
   document.body.append(root);
-  return {root,label:root.querySelector('span'),health:root.querySelector('b'),hint:root.querySelector('small'),
+  return {root,health:root.querySelector('b'),hint:root.querySelector('small'),
     line:root.querySelector('em')};
 });
 const pointPopupLayer=$('point-popups'),pointPopupDuration=1.2;
@@ -2885,7 +2989,7 @@ const keys={},canvas=renderer.domElement,fb=$('fire'),pauseButton=$('pause'),pau
 let dragId=null,fireId=null,mouseId=null,dragX=0,dragY=0;
 const flightInProgress=()=>state==='launch'||state==='play';
 const canFly=()=>state==='play'&&!paused&&!document.hidden&&!balloonCourse?.perfect;
-const weaponsAvailable=()=>state==='play'&&(!balloonCourse||
+const weaponsAvailable=()=>state==='play'&&!passage.bandChallenge&&(!balloonCourse||
   (balloonCourse.revealedAt!==null&&balloonCourse.finishedAt===null));
 const isFiring=()=>weaponsAvailable()&&!cannonOverheated()&&(fireId!==null||mouseId!==null||Boolean(keys[' ']||keys.j));
 
@@ -3011,13 +3115,20 @@ document.addEventListener('visibilitychange',()=>{
   else resetFrameClock();
 });
 function startFlight(){
-  flightAudio.startFlight(mineCourseTest?'balloons':'combat');reset();clearInputs();
+  flightAudio.startFlight(mineCourseTest?'balloons':corridorTest?'mainframe':'combat');reset();clearInputs();
   paused=false;resetFrameClock();
   $('ui').classList.add('hidden');
   if(mineCourseTest){
     finishTakeoff();
     coursesStarted=MINE_TEST_COURSE-1;
     startBalloonCourse();
+    world(0,true,true);
+  }else if(corridorTest){
+    finishTakeoff();
+    coursesStarted=corridorTestVisit;
+    if(bandTest){
+      passage.beginBandPractice(corridorTestVisit,SPEED);fb.style.display='none';
+    }else passage.begin(-3*SPEED,corridorTestVisit,SPEED);
     world(0,true,true);
   }else{
     launchTime=0;launchCarrier.position.z=-launchStartZ;launchCarrier.visible=true;
@@ -3032,7 +3143,7 @@ function finishTakeoff(){
   inv=0;state='play';
   reticle.style.display='block';fb.style.display='block';
 }
-$('start').onclick=()=>mineCourseTest?startFlight():openHangar();
+$('start').onclick=()=>(mineCourseTest||corridorTest)?startFlight():openHangar();
 
 // ---------- hangar: plane paint and pilot look ----------
 const planePaints=[
@@ -3057,11 +3168,14 @@ const pilotAccessories=[
   {id:'party-hat',name:'Party Hat',icon:'🥳'},{id:'flower',name:'Flower',icon:'🌼'}
 ];
 const lookStorageKey='skyPilot3DLook';
-const pilotLook={paint:'silver',scarf:'red',accessory:'none'};
-try{
-  const saved=JSON.parse(localStorage.getItem(lookStorageKey));
-  if(saved)for(const key of Object.keys(pilotLook))if(typeof saved[key]==='string')pilotLook[key]=saved[key];
-}catch(_){}
+const pilotLook={};
+function readLastFlownLook(){
+  try{return JSON.parse(localStorage.getItem(lookStorageKey));}catch(_){return null;}
+}
+let lastFlownLook=readLastFlownLook();
+addEventListener('storage',event=>{
+  if(event.key===lookStorageKey||event.key===null)lastFlownLook=readLastFlownLook();
+});
 const pick=(list,id)=>list.find(option=>option.id===id)||list[0];
 const hex=n=>'#'+n.toString(16).padStart(6,'0');
 const hangarGroups=[
@@ -3071,6 +3185,10 @@ const hangarGroups=[
   {key:'accessory',list:pilotAccessories,box:'accessory-options',label:'accessory-name',focus:1}
 ];
 let hangarFocusTarget=0;
+function restoreLastFlownLook(){
+  for(const {key,list} of hangarGroups)pilotLook[key]=pick(list,lastFlownLook?.[key]).id;
+  applyLook();
+}
 function applyLook(){
   const paint=pick(planePaints,pilotLook.paint),scarf=pick(scarfColors,pilotLook.scarf);
   const paints=player.mesh.paintMaterials;
@@ -3096,12 +3214,11 @@ for(const group of hangarGroups){
     else{button.className='accessory';button.textContent=option.icon;}
     button.onclick=()=>{
       pilotLook[group.key]=option.id;hangarFocusTarget=group.focus;applyLook();
-      try{localStorage.setItem(lookStorageKey,JSON.stringify(pilotLook));}catch(_){}
     };
     box.appendChild(button);
   }
 }
-applyLook();
+restoreLastFlownLook();
 
 const hangar=$('hangar'),hangarView=$('hangar-view');
 const hangarPreviewProp=hangarPlane.getObjectByName('propeller');
@@ -3147,6 +3264,7 @@ hangarView.addEventListener('pointermove',e=>{
 });
 for(const type of ['pointerup','pointercancel'])hangarView.addEventListener(type,()=>{hangarDrag=null;});
 function openHangar(){
+  restoreLastFlownLook();
   $('ui').classList.add('hidden');hangar.classList.remove('hidden');
   hangarFocusTarget=hangarFocus=0;
   // The main game scene keeps the player plane; the preview borrows its clone only.
@@ -3156,8 +3274,12 @@ function openHangar(){
   $('takeoff').focus({preventScroll:true});
 }
 function closeHangar(){hangar.classList.add('hidden');}
-$('takeoff').onclick=()=>{closeHangar();startFlight();};
-$('hangar-back').onclick=()=>{closeHangar();$('ui').classList.remove('hidden');};
+$('takeoff').onclick=()=>{
+  closeHangar();startFlight();
+  lastFlownLook={...pilotLook};
+  try{localStorage.setItem(lookStorageKey,JSON.stringify(lastFlownLook));}catch(_){}
+};
+$('hangar-back').onclick=()=>{restoreLastFlownLook();closeHangar();$('ui').classList.remove('hidden');};
 
 // ---------- spawning ----------
 const enemyVariants=[
@@ -3186,7 +3308,7 @@ function cloneAircraftModel(template){
 }
 function spawnEnemy(){
   let skin;
-  if(!boss&&--paperSpawnWait===0){
+  if(!boss&&!passage.active&&--paperSpawnWait===0){
     skin=paperEnemyIndex;
     paperSpawnWait=18+Math.floor(Math.random()*7);
   }else{
@@ -3205,9 +3327,10 @@ function spawnEnemy(){
   // Leave room for the full weave on either side of the spawn lane.
   const bx=(Math.random()-.5)*2*(ENEMY_X_LIMIT-amp),side=bx<0?-1:1;
   const altitude=pattern==='diver'?DIVER_HIGH_Y+Math.sin(ph)*1.5:y+Math.sin(ph*.7)*2.5;
+  const topSpeed=Math.min(123+4*(level-1),MAX_ENEMY_APPROACH_SPEED);
   enemies.push({mesh,model,skin,pattern,side,x:pattern==='sweeper'?side*ENEMY_X_LIMIT:bx+Math.sin(ph)*amp,
     bx,y:altitude,by:y,z:ENEMY_SPAWN_Z,
-    vz:95+level*8+Math.random()*20,amp,f:.6+Math.random()*.8,ph,hp,pts,fire,cd:1+Math.random(),burst:false,roll:0});
+    vz:topSpeed-20*Math.random(),amp,f:.6+Math.random()*.8,ph,hp,pts,fire,cd:1+Math.random(),burst:false,roll:0});
 }
 function releaseEnemy(e){
   scene.remove(e.mesh);
@@ -3218,6 +3341,7 @@ function releaseBoss(b){
   b.type.available.push(b.model);
 }
 function spawnBoss(){
+  courseQueued=false;
   const type=bossTypes[bossEncounters%bossTypes.length];
   const model=type.available.pop()||cloneAircraftModel(type.template);
   const {mesh,props}=model;
@@ -3341,7 +3465,8 @@ function updateBossDamage(b,dt){
 function updateBoss(b,dt){
   const {type}=b;
   b.t+=dt;
-  b.z+=(type.approachZ-b.z)*Math.min(1,dt*type.approachRate);
+  const approachStep=(type.approachZ-b.z)*Math.min(1,dt*type.approachRate);
+  b.z+=Math.min(approachStep,MAX_ENEMY_APPROACH_SPEED*dt);
   const weave=b.t*type.xRate;
   b.x=Math.sin(weave)*type.xSwing;
   b.y=type.yBase+Math.sin(b.t*type.yRate)*type.ySwing;
@@ -3366,7 +3491,6 @@ function spawnWarship(type,x,z,{leader=null,convoy=false,cooldown=.72}={}){
   model.turret.rotation.y=0;
   model.barrels.rotation.x=0;
   model.mesh.visible=true;
-  marker.label.textContent=type.label;
   warships.push(ship);
   return ship;
 }
@@ -3813,7 +3937,9 @@ function paperHitTime(b,e,dt){
 }
 
 function hitPlayer(){
-  if(inv>0||state!=='play')return;lives--;inv=2.2;shake=1.2;power=Math.max(1,power-1);
+  if(inv>0||state!=='play')return;
+  if(!corridorTest)lives--;
+  inv=2.2;shake=1.2;power=Math.max(1,power-1);
   flightAudio.play('damage');$('hit').style.opacity=1;setTimeout(()=>$('hit').style.opacity=0,180);
   if(lives<=0)gameOver();
   else explode(player.x,player.y,0,.8);
@@ -3824,8 +3950,8 @@ function gameOver(){
   flightAudio.stopFlight();
   breakAircraft(player.mesh,-6);explode(player.x,player.y,0,1.6);
   player.mesh.visible=false;reticle.style.display='none';fb.style.display='none';clearInputs();
-  if(!mineCourseTest&&score>best){best=score;try{localStorage.setItem('skyPilot3DBest',best)}catch(e){}}
   if(mineCourseTest){setTimeout(showMineTestResult,1400);return;}
+  if(score>best){best=score;try{localStorage.setItem('skyPilot3DBest',best)}catch(e){}}
   setTimeout(()=>{$('msg').innerHTML=`You were shot down!<br>SCORE: <b>${score}</b>   LEVEL: ${level}`;showBest();
     $('start').textContent='Fly Again';$('ui').classList.remove('hidden');hud();},1400);
 }
@@ -3872,14 +3998,19 @@ function explodeBoss(b){
   flightAudio.playAt('bomberBreakup',b.x,b.y,b.z);shake=1.5;
   releaseBoss(b);
 }
+function scheduleNextOutdoorBoss(){
+  nextBossScore=score+BOSS_SCORE_GAP;
+  bossCooldown=BOSS_COOLDOWN;
+}
 function destroyBoss(){
   const b=boss;
   flightAudio.stopBomberEngine();
   if(Math.random()<nosediveChance)beginNosedive(b,SPEED*.56,releaseBoss);
   else explodeBoss(b);
   awardShootdown(b,5000);
-  nextBossScore=score+BOSS_SCORE_GAP;
-  bossCooldown=BOSS_COOLDOWN;
+  courseQueued=true;
+  // Weapon practice can stay outdoors for further boss encounters.
+  scheduleNextOutdoorBoss();
   boss=null;bossBar.style.display='none';
   clearShots(ebul,freeEnemyBullets);
   const dropX=THREE.MathUtils.clamp(b.x,-XB+7,XB-7);
@@ -3888,6 +4019,7 @@ function destroyBoss(){
 
 // ---------- balloon course ----------
 function startBalloonCourse(){
+  courseQueued=false;
   const courseIndex=coursesStarted++;
   const ringCount=Math.min(COURSE_FIRST_RING_COUNT+courseIndex,COURSE_MAX_RING_COUNT);
   const difficulty=Math.min(courseIndex/COURSE_DIFFICULTY_STEPS,1);
@@ -3932,6 +4064,7 @@ function startBalloonCourse(){
     index:0,streak:0,bestStreak:0,earned:0,lastPoints:0,feedbackAt:-Infinity,
     mineHits:0,mineHitAt:-Infinity,finishedAt:null,perfect:false
   };
+  if(!mineCourseTest)passage.begin(gates.at(-1).z-COURSE_CAVE_CLEARANCE,coursesStarted,SPEED);
   clearFireInputs();
   clearShots(bullets,freeBullets);
   clearShots(ebul,freeEnemyBullets);
@@ -3949,6 +4082,13 @@ function showMineTestResult(){
   $('ui').classList.remove('hidden');
   hud();
 }
+function showCorridorTestResult(){
+  const passed=passage.studentsPassed,hits=passage.studentHits;
+  const students=bandTest?'':`Students encountered ${passed} of ${corridorTestVisit+1} · Dodged ${passed-hits} · Collisions ${hits} · `;
+  $('msg').textContent=students+`Bands touched ${passage.bandsTouched} of ${passage.bandCount}`;
+  $('start').textContent='Fly Again';
+  $('ui').classList.remove('hidden');
+}
 function finishBalloonCourse(){
   clearFireInputs();
   if(mineCourseTest){
@@ -3959,7 +4099,6 @@ function finishBalloonCourse(){
     return;
   }
   balloonCourse=null;
-  combatUntilCourse=COURSE_INTERVAL;
   spawnT=.85;
   shipSpawnT=Math.max(4,shipSpawnT);
   fb.style.display='block';
@@ -4089,6 +4228,7 @@ function updatePlayerShots(dt){
 function update(dt){
   // controls
   const ks=KEY_STEER_SPEED*dt;
+  if(passage.active&&!balloonCourse)player.ty-=passage.descent(SPEED*dt);
   if(keys['arrowleft']||keys['a'])player.tx-=ks;if(keys['arrowright']||keys['d'])player.tx+=ks;
   if(keys['arrowup']||keys['w'])player.ty+=ks;if(keys['arrowdown']||keys['s'])player.ty-=ks;
   player.tx=Math.max(-XB,Math.min(XB,player.tx));player.ty=Math.max(YMIN,Math.min(YMAX,player.ty));
@@ -4099,6 +4239,10 @@ function update(dt){
   player.roll=Math.max(-1.1,Math.min(1.1,player.roll));player.pitch=Math.max(-.5,Math.min(.5,player.pitch));
   if(inv>0)inv-=dt;
   level=1+Math.floor(score/3000);
+  if(passage.bandChallenge){
+    updateCannon(dt); // Let heat dissipate during the dodge section.
+    return;
+  }
   if(balloonCourse){
     rocketLock=weaponType==='rockets'&&weaponsAvailable()?
       selectRocketAirTarget(player.x,player.y-.3,-4,weaponStyles.rockets.seek[power-1],rocketLock):null;
@@ -4110,19 +4254,17 @@ function update(dt){
     if(state==='play')updateItems(dt);
     return;
   }
-  if(!weaponTestEnabled)combatUntilCourse-=dt;
-  const coursePending=!weaponTestEnabled&&combatUntilCourse<=0&&!boss;
-  if(coursePending&&!enemies.length&&!warships.some(ship=>ship.sinkAge===null)
+  if(balloonCoursePending()&&!enemies.length&&!warships.some(ship=>ship.sinkAge===null)
     &&t>=paperPraiseStarted+paperPraiseDuration){
     startBalloonCourse();
     return;
   }
   updateWeaponTestDrops(dt);
-  updateWarships(dt,true,!coursePending);
-  if(!boss){
+  if(!boss&&!passage.active&&!balloonCoursePending()){
     bossCooldown=Math.max(0,bossCooldown-dt);
-    if(!coursePending&&bossCooldown<=TIME_EPSILON&&score>=nextBossScore)spawnBoss();
+    if(bossCooldown<=TIME_EPSILON&&score>=nextBossScore)spawnBoss();
   }
+  updateWarships(dt,!passage.active,!balloonCoursePending());
   if(!boss&&weaponUpgradeTime>0){
     weaponUpgradeTime=Math.max(0,weaponUpgradeTime-dt);
     if(weaponUpgradeTime<=TIME_EPSILON){weaponUpgradeTime=0;power=1;}
@@ -4135,7 +4277,7 @@ function update(dt){
   updatePlayerShots(dt);
 
   // spawn fighters
-  if(!coursePending&&(!boss||boss.escorted)){
+  if(!balloonCoursePending()&&passage.canSpawnFighters&&(!boss||boss.escorted)){
     spawnT-=dt;
     if(spawnT<=0&&(!boss||enemies.length<BOSS_ESCORT_LIMIT)){
       spawnEnemy();
@@ -4318,6 +4460,23 @@ function world(dt,moving,snapCamera=false){
     sp=carrierSpeed*dt+launchCarrier.position.z-previousZ;
   }
   updateScenery(sp);
+  if(passage.active&&balloonCourse?.revealedAt!==null){
+    const wasDodging=passage.bandChallenge;
+    if(passage.advance(sp,state==='play'&&!balloonCourse?player:null))hitPlayer();
+    if(!wasDodging&&passage.bandChallenge){
+      clearAirCombat();clearFireInputs();fb.style.display='none';
+    }
+    if(!passage.active){
+      if(corridorTest&&state==='play'){
+        state='result';clearInputs();flightAudio.stopFlight(false);
+        reticle.style.display=fb.style.display='none';
+        showCorridorTestResult();
+      }else if(state==='play'){
+        scheduleNextOutdoorBoss();
+        fb.style.display='block';
+      }
+    }
+  }
   for(const c of chunks){c.z+=sp;if(c.z>L/2+40)c.z-=3*L;c.m.position.z=c.z;}
   for(const cl of clouds){
     cl.z+=sp*1.05;if(cl.z>80)placeCloud(cl,-1300-Math.random()*200);
@@ -4350,7 +4509,7 @@ function world(dt,moving,snapCamera=false){
   }
   m.rotation.set(pitch,0,0);m.rotateZ(player.roll);
   player.prop.rotation.z+=dt*55;animateScarf(player.scarf,t,1);
-  m.visible=state!=='over'&&!(inv>0&&weaponsAvailable()&&Math.floor(inv*10)%2===0);
+  m.visible=state!=='over'&&!(inv>0&&(weaponsAvailable()||passage.bandChallenge)&&Math.floor(inv*10)%2===0);
   // camera
   const portrait=W<H;const back=portrait?31:15,up=portrait?6:4;
   const victoryPullback=portrait?8:10;
@@ -4441,8 +4600,6 @@ function syncWarships(locked){
     let hint='';
     if(warning)hint='SALVO INCOMING';
     else if(locked===ship)hint='TARGET LOCKED';
-    else if(player.y>21.5&&alignedWithWarship(ship))hint='FLY LOWER';
-    else if(!ship.convoy)hint='LINE UP';
     if(marker.hint.textContent!==hint)marker.hint.textContent=hint;
     marker.hint.classList.toggle('warning',warning);
     visibleShipMarkers.push(marker);
@@ -4619,17 +4776,19 @@ function syncWingHeat(){
 }
 function renderFrame(){
   prepareScenery();
+  syncPassageEnvironment();
   waterUniforms.rippleTime.value=t;
   // Both water textures wrap to the same phase when a terrain chunk recycles.
   waterUniforms.travel.value=chunks[0].z;
   camera.updateMatrixWorld();
   const portrait=W<H;
-  for(let i=0;i<clouds.length;i++){
+  const cloudOpacity=sceneryClouds*passage.clouds;
+  for(let i=0;cloudOpacity>0&&i<clouds.length;i++){
     const cl=clouds[i];
     const overFlightPath=cl.y-cl.height*.36<YMAX+13&&Math.abs(cl.x)<cl.width*.54+XB;
-    cloudBatch.set(i,cl.x,cl.y,cl.z,cl.width,cl.height,(portrait&&overFlightPath?.32:.82)*sceneryClouds,cl.tile);
+    cloudBatch.set(i,cl.x,cl.y,cl.z,cl.width,cl.height,(portrait&&overFlightPath?.32:.82)*cloudOpacity,cl.tile);
   }
-  cloudBatch.commit(clouds.length);
+  cloudBatch.commit(cloudOpacity>0?clouds.length:0);
   syncProjectiles();
   fire.sync();sparks.sync();smoke.sync();wreckSmoke.sync();syncFragments();
   waterFoam.sync();waterSpray.sync();
@@ -4644,7 +4803,7 @@ function renderFrame(){
   const nextRing=syncBalloonCourse();
   syncCourseTarget(nextRing);
   if(state==='play'){
-    reticle.style.display=balloonCourse&&!nextRing?'none':'block';
+    reticle.style.display=passage.bandChallenge||(balloonCourse&&!nextRing)?'none':'block';
     if(nextRing)tmp.set(player.x,player.y,nextRing.z);
     else if(surfaceLock)tmp.set(surfaceLock.x,surfaceLock.y+surfaceLock.type.aimHeight,surfaceLock.z);
     else tmp.set(player.x,player.y-.3,-90);
@@ -4658,7 +4817,7 @@ function renderFrame(){
     reticle.classList.toggle('course-guide',Boolean(nextRing));
     reticle.classList.toggle('course-ready',Boolean(nextRing)&&Math.hypot(player.x-nextRing.x,player.y-nextRing.y)<=balloonCourse.clearRadius);
   }
-  flightAudio.selectMusic(balloonCourse?'balloons':boss?'bomber':'combat');
+  flightAudio.selectMusic(balloonCourse?'balloons':passage.active?'mainframe':(boss||balloonCoursePending())?'bomber':'combat');
   flightAudio.tuneEngine(player.pitch,player.roll,state==='launch'?launchThrottle():1);
   flightAudio.updateEffectDistances();
   syncCannonGlow();
@@ -4722,12 +4881,28 @@ requestAnimationFrame(frame);
 await renderer.compileAsync(scene,camera);
 flightAudio.preloadEffects();
 window.__ready=true;
+let startLabel='Start';
 if(mineCourseTest){
+  startLabel='Start Course';
   $('game-title').textContent='BALLOON MINE TEST';
   $('msg').innerHTML='Medium difficulty. Shoot or dodge the mines and clear every ring.<br>Drag to steer and hold <b>FIRE</b>.<br>PC: arrows or WASD to fly, Space or click to fire.';
   $('best').hidden=true;
+}else if(corridorTest){
+  $('game-title').textContent=bandTest?'CORRIDOR BAND TEST':`CORRIDOR TEST · VISIT ${corridorTestVisit}`;
+  $('best').hidden=true;
+  $('msg').textContent='Loading the corridor…';
+  if(await passage.prepare()){
+    startLabel='Fly Corridor';
+    $('msg').textContent=bandTest?`Visit ${corridorTestVisit}. Fly through the gaps between the printed bands.`:
+      `Dodge ${corridorTestVisit+1} students, then fly through the bands to reach the river. The test records collisions.`;
+  }else{
+    startLabel='Reload';
+    $('msg').textContent='The corridor could not be loaded.';
+    $('start').onclick=()=>location.reload();
+  }
 }
-$('start').disabled=false;$('start').textContent=mineCourseTest?'Start Course':'Start';
+$('start').disabled=false;
+$('start').textContent=startLabel;
 </script>
 </body>
 </html>
