@@ -242,9 +242,7 @@ function isLocalTestHost({protocol,hostname}){
 const localTestsEnabled=isLocalTestHost(location);
 const testParams=localTestsEnabled?new URLSearchParams(location.search):null;
 const localTest=testParams?.get('test');
-const mineCourseTest=localTest==='balloon-mines',bandTest=localTest==='corridor-bands';
-const corridorTest=localTest==='corridor'||bandTest;
-const corridorTestVisit=corridorTest?THREE.MathUtils.clamp(Math.trunc(Number(testParams.get('visit')))||1,1,12):1;
+const mineCourseTest=localTest==='balloon-mines';
 const mobile=matchMedia('(pointer: coarse)').matches;
 const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
 const XB=22,YMIN=12,YMAX=46,KEY_STEER_SPEED=40;
@@ -358,7 +356,9 @@ async function loadCorridorModel(){
   }
   return loader.loadAsync(new URL('./assets/corridor-preview/corridor.glb',import.meta.url).href);
 }
-const passage=createCorridorFlight(THREE,scene,renderer,camera,loadCorridorModel,sceneryDetail,mergeGeometries,{maxX:XB,minY:YMIN,maxY:YMAX});
+const lemonKun=createLemonKun(THREE,mergeGeometries,paintedTexture);
+const passage=createCorridorFlight(THREE,scene,renderer,camera,loadCorridorModel,sceneryDetail,mergeGeometries,
+  {maxX:XB,minY:YMIN,maxY:YMAX},lemonKun.root);
 const passageBounds={value:new THREE.Vector2(1,0)};
 
 // Four shaded cumulus silhouettes share one mipmapped texture and one draw call.
@@ -2661,7 +2661,6 @@ const deckShadow=new THREE.Mesh(new THREE.PlaneGeometry(12.6,10.6),new THREE.Mes
 }));
 deckShadow.rotation.x=-Math.PI/2;
 deckShadow.position.y=launchDeckY+.018;
-const lemonKun=createLemonKun(THREE,mergeGeometries,paintedTexture);
 lemonKun.root.position.set(-9.3,launchDeckY,launchStartZ-1.65);
 lemonKun.root.scale.setScalar(.496);
 const lemonShadow=deckShadow.clone();
@@ -3124,20 +3123,13 @@ document.addEventListener('visibilitychange',()=>{
   else resetFrameClock();
 });
 function startFlight(){
-  flightAudio.startFlight(mineCourseTest?'balloons':corridorTest?'mainframe':'combat');reset();clearInputs();
+  flightAudio.startFlight(mineCourseTest?'balloons':'combat');reset();clearInputs();
   paused=false;resetFrameClock();
   $('ui').classList.add('hidden');
   if(mineCourseTest){
     finishTakeoff();
     coursesStarted=MINE_TEST_COURSE-1;
     startBalloonCourse();
-    world(0,true,true);
-  }else if(corridorTest){
-    finishTakeoff();
-    coursesStarted=corridorTestVisit;
-    if(bandTest){
-      passage.beginBandPractice(corridorTestVisit,SPEED);fb.style.display='none';
-    }else passage.begin(-3*SPEED,corridorTestVisit,SPEED);
     world(0,true,true);
   }else{
     launchTime=0;launchCarrier.position.z=-launchStartZ;launchCarrier.visible=true;
@@ -3152,7 +3144,7 @@ function finishTakeoff(){
   inv=0;state='play';
   reticle.style.display='block';fb.style.display='block';
 }
-$('start').onclick=()=>(mineCourseTest||corridorTest)?startFlight():openHangar();
+$('start').onclick=()=>mineCourseTest?startFlight():openHangar();
 
 // ---------- hangar: plane paint and pilot look ----------
 const planePaints=[
@@ -3947,7 +3939,7 @@ function paperHitTime(b,e,dt){
 
 function hitPlayer(){
   if(inv>0||state!=='play')return;
-  if(!corridorTest)lives--;
+  lives--;
   inv=2.2;shake=1.2;power=Math.max(1,power-1);
   flightAudio.play('damage');$('hit').style.opacity=1;setTimeout(()=>$('hit').style.opacity=0,180);
   if(lives<=0)gameOver();
@@ -4090,13 +4082,6 @@ function showMineTestResult(){
   $('start').textContent='Run Again';
   $('ui').classList.remove('hidden');
   hud();
-}
-function showCorridorTestResult(){
-  const passed=passage.studentsPassed,hits=passage.studentHits;
-  const students=bandTest?'':`Students encountered ${passed} of ${corridorTestVisit+1} · Dodged ${passed-hits} · Collisions ${hits} · `;
-  $('msg').textContent=students+`Bands touched ${passage.bandsTouched} of ${passage.bandCount}`;
-  $('start').textContent='Fly Again';
-  $('ui').classList.remove('hidden');
 }
 function finishBalloonCourse(){
   clearFireInputs();
@@ -4480,15 +4465,9 @@ function world(dt,moving,snapCamera=false){
     if(!wasDodging&&passage.bandChallenge){
       clearAirCombat();clearFireInputs();fb.style.display='none';
     }
-    if(!passage.active){
-      if(corridorTest&&state==='play'){
-        state='result';clearInputs();flightAudio.stopFlight(false);
-        reticle.style.display=fb.style.display='none';
-        showCorridorTestResult();
-      }else if(state==='play'){
-        scheduleNextOutdoorBoss();
-        fb.style.display='block';
-      }
+    if(!passage.active&&state==='play'){
+      scheduleNextOutdoorBoss();
+      fb.style.display='block';
     }
   }
   for(const c of chunks){c.z+=sp;if(c.z>L/2+40)c.z-=3*L;c.m.position.z=c.z;}
@@ -4901,19 +4880,6 @@ if(mineCourseTest){
   $('game-title').textContent='BALLOON MINE TEST';
   $('msg').innerHTML='Medium difficulty. Shoot or dodge the mines and clear every ring.<br>Drag to steer and hold <b>FIRE</b>.<br>PC: arrows or WASD to fly, Space or click to fire.';
   $('best').hidden=true;
-}else if(corridorTest){
-  $('game-title').textContent=bandTest?'CORRIDOR BAND TEST':`CORRIDOR TEST · VISIT ${corridorTestVisit}`;
-  $('best').hidden=true;
-  $('msg').textContent='Loading the corridor…';
-  if(await passage.prepare()){
-    startLabel='Fly Corridor';
-    $('msg').textContent=bandTest?`Visit ${corridorTestVisit}. Fly through the gaps between the printed bands.`:
-      `Dodge ${corridorTestVisit+1} students, then fly through the bands to reach the river. The test records collisions.`;
-  }else{
-    startLabel='Reload';
-    $('msg').textContent='The corridor could not be loaded.';
-    $('start').onclick=()=>location.reload();
-  }
 }
 $('start').disabled=false;
 $('start').textContent=startLabel;

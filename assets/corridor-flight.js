@@ -1,6 +1,6 @@
 // The portal and hall move past the aircraft in the game's flight coordinates.
 // Both portals use the same open tunnel, rotated 180 degrees at the far end.
-function createCorridorFlight(THREE, scene, renderer, camera, loadModel, rockDetail, mergeGeometries, flightBounds) {
+function createCorridorFlight(THREE, scene, renderer, camera, loadModel, rockDetail, mergeGeometries, flightBounds, lemonModel) {
   const scale = 32, halfWidth = 1.4 * scale, height = 2.62 * scale;
   const tunnel = 312, floorY = 3, sight = 1460;
   const smooth = (a, b, x) => THREE.MathUtils.smoothstep(x, a, b);
@@ -13,10 +13,10 @@ function createCorridorFlight(THREE, scene, renderer, camera, loadModel, rockDet
   let entrance, exit, horizon, span = 0, loading = null;
   let active = false, distance = 0, exitAt = Infinity;
   let bands, lastFighterAt=Infinity, dodgeFrom=Infinity, firstBand=Infinity, bandSpeedScale=1;
-  const people=[],doorsBySide=new Map([[-1,[]],[1,[]]]),crossings=[];
+  const students=[],doorsBySide=new Map([[-1,[]],[1,[]]]),crossings=[];
   const openDoor={value:new THREE.Vector3()};
-  let visit=0,flightSpeed=0,nextCrossing=0,walker=null,shadow=null;
-  let studentPace=1,doorLeadSeconds=2.22;
+  let visit=0,flightSpeed=0,nextCrossing=0,walker=null,lemonWalker,shadow=null;
+  let walkingPace=1,doorLeadSeconds=2.22;
 
   // Door leaf vertices (including the handle and porthole) carry the hinge
   // exported by the model. Animate only the student's classroom door.
@@ -39,7 +39,7 @@ function createCorridorFlight(THREE, scene, renderer, camera, loadModel, rockDet
   }
   function planCrossings(){
     let after=tunnel+flightSpeed*doorLeadSeconds;
-    const firstStyle=Math.floor(Math.random()*people.length);
+    let studentIndex=Math.floor(Math.random()*students.length);
     const minGapSeconds=Math.max(3.8,12/Math.sqrt(visit));
     for(let i=0;i<visit+1;i++){
       const side=Math.random()<.5?-1:1;
@@ -52,7 +52,11 @@ function createCorridorFlight(THREE, scene, renderer, camera, loadModel, rockDet
       const index=(first<0?options.length:first)+Math.floor(Math.random()*choices);
       const door=options[index%options.length];
       const depth=tileStart+door.depth+(index>=options.length?span:0);
-      crossings.push({door,depth,style:(firstStyle+i)%people.length,hit:false});
+      // Swap one scheduled walker, keeping a student between mascot appearances.
+      const useLemon=crossings.at(-1)?.walker!==lemonWalker&&Math.random()<1/6;
+      const actor=useLemon?lemonWalker:students[studentIndex];
+      if(!useLemon)studentIndex=(studentIndex+1)%students.length;
+      crossings.push({door,depth,walker:actor,hit:false});
       after=depth+flightSpeed*(minGapSeconds+Math.random()*1.2);
     }
   }
@@ -62,17 +66,18 @@ function createCorridorFlight(THREE, scene, renderer, camera, loadModel, rockDet
     if(shadow)shadow.visible=false;
     openDoor.value.set(0,0,0);
   }
-  function walkStudents(player){
+  function updateWalker(player){
     if(!entrance||!visit)return false;
     if(!crossings.length)planCrossings();
     const event=crossings[nextCrossing];
     if(!event||(nextCrossing===crossings.length-1&&!Number.isFinite(exitAt)))return false;
-    const doorZ=distance-event.depth,age=(doorZ/flightSpeed+doorLeadSeconds)*studentPace;
+    const doorZ=distance-event.depth,age=(doorZ/flightSpeed+doorLeadSeconds)*walkingPace;
     if(age<0)return false;
     const {door}=event,{side}=door;
     // Step out through the opening, round a corner, then walk towards +Z
     // beside the benches. The plane can fly in either side lane or the center.
-    const startX=halfWidth+12,laneX=20,turnRadius=8;
+    const isLemon=event.walker===lemonWalker;
+    const startX=halfWidth+(isLemon?22:12),laneX=isLemon?22:20,turnRadius=8;
     const entrySpeed=38,walkSpeed=13,settleTime=1.8;
     const walkTime=Math.max(0,age-.12),moving=smooth(0,.18,walkTime);
     // Integrate the brisk first step slowing to a walk as the student turns.
@@ -82,12 +87,14 @@ function createCorridorFlight(THREE, scene, renderer, camera, loadModel, rockDet
     const turn=Math.min(Math.PI/2,Math.max(0,walked-straight)/turnRadius);
     const alongWall=Math.max(0,walked-straight-turnRadius*Math.PI/2);
     const x=side*(startX-Math.min(walked,straight)-turnRadius*Math.sin(turn));
-    const z=doorZ+turnRadius*(1-Math.cos(turn))+alongWall;
+    // The mascot sidesteps through the doorway, just behind the swinging leaf.
+    const z=doorZ+turnRadius*(1-Math.cos(turn))+alongWall-(isLemon?2:0);
     if(z>75){hideWalker();nextCrossing++;return false;}
-    walker=people[event.style];
+    walker=event.walker;
     const mesh=walker.mesh;
-    mesh.visible=true;mesh.position.set(x,floorY,z);mesh.rotation.y=-side*(Math.PI/2-turn);
-    walker.pose(walked/mesh.scale.x*6.5,moving,side*.6*smooth(3,14,walked)*(1-smooth(23,38,walked)));
+    mesh.visible=true;mesh.position.set(x,floorY,z);
+    mesh.rotation.y=isLemon?0:-side*(Math.PI/2-turn);
+    walker.pose(walked,moving,side*.6*smooth(3,14,walked)*(1-smooth(23,38,walked)));
     shadow.visible=true;shadow.position.set(x,floorY+.10,z);
     const opening=smooth(0,.4,age)*(1-smooth(23,38,walked));
     openDoor.value.set(side,doorZ+scale*(door.hinge-door.z),-side*1.41*opening);
@@ -245,8 +252,10 @@ function createCorridorFlight(THREE, scene, renderer, camera, loadModel, rockDet
         await new Promise(resolve=>requestAnimationFrame(resolve));
         const person=makeCampusStudent(THREE,mergeGeometries,style,cloth);
         person.mesh.scale.setScalar(outfit.size);
-        people.push(person);group.add(person.mesh);
+        students.push(person);group.add(person.mesh);
       }
+      lemonWalker=makeWalkingLemonKun(THREE,lemonModel);
+      group.add(lemonWalker.mesh);
       entrance=makePortal();exit=entrance.clone();exit.rotation.y=Math.PI;
       // Close the distant vanishing point in fog while the exit is out of view.
       horizon=new THREE.Mesh(new THREE.PlaneGeometry(2*halfWidth,2*height),
@@ -308,14 +317,9 @@ function createCorridorFlight(THREE, scene, renderer, camera, loadModel, rockDet
       // Speed up the door, step and walk together. Limit the approach so even
       // late visits leave about 1.2 seconds from the threshold to contact.
       const difficulty=1-Math.pow(.7,visit-1);
-      studentPace=mix(1,1.55,difficulty);
+      walkingPace=mix(1,1.55,difficulty);
       doorLeadSeconds=mix(2.22,1.84,difficulty);
       distance=mouthZ;prepare();place();
-    },
-    beginBandPractice(visitNumber,speed){
-      reset();active=true;visit=visitNumber;flightSpeed=speed;
-      distance=tunnel+span;lastFighterAt=dodgeFrom=distance;
-      planBands(distance+speed*4.5);place();
     },
     advance(travel,player){
       if(!active)return;
@@ -330,7 +334,7 @@ function createCorridorFlight(THREE, scene, renderer, camera, loadModel, rockDet
       if(distance>exitAt+tunnel+100){closePassage();return;}
       place();
       if(distance>=dodgeFrom)return player&&bands.touch(previous-firstBand,distance-firstBand,player);
-      return walkStudents(player);
+      return updateWalker(player);
     },
     planExit(){
       // Replace only complete, still-unseen hall sections with the exit tunnel.
@@ -349,10 +353,6 @@ function createCorridorFlight(THREE, scene, renderer, camera, loadModel, rockDet
     get active(){return active;},
     get canSpawnFighters(){return !active||(distance>=tunnel&&distance<lastFighterAt);},
     get bandChallenge(){return active&&distance>=dodgeFrom;},
-    get bandsTouched(){return bands?.hits??0;},
-    get bandCount(){return bands?.count??0;},
-    get studentsPassed(){return nextCrossing;},
-    get studentHits(){return crossings.filter(event=>event.hit).length;},
     get canPlanExit(){return active&&span>0&&distance>=tunnel+span*.72&&exitAt===Infinity;},
     get exiting(){return Number.isFinite(exitAt);},
     get cover(){return active?smooth(-25,105,distance)*(1-smooth(-115,30,distance-exitAt-tunnel)):0;},
@@ -744,7 +744,8 @@ function makeCampusStudent(THREE, mergeGeometries, style, material) {
   mesh.name=c.name??'Campus student';mesh.add(pelvis);
   mesh.bind(new THREE.Skeleton(bones));
   mesh.frustumCulled=false;mesh.visible=false;
-  function pose(phase,walk,glance){
+  function pose(walked,walk,glance){
+    const phase=walked/mesh.scale.x*6.5;
     const swing=Math.sin(phase)*walk;
     pelvis.rotation.y=.075*swing;
     chest.rotation.set(.035,-.15*swing,.026*Math.cos(phase)*walk);
@@ -765,10 +766,7 @@ function makeCampusStudent(THREE, mergeGeometries, style, material) {
     pelvis.position.y=soleDrop;
   }
   // Capsules follow the posed limbs. Leave the gaps between limbs flyable.
-  const capsules=[];
-  function capsule(b,from,to,radius){
-    capsules.push({b,from:new THREE.Vector3(...from),to:new THREE.Vector3(...to),radius});
-  }
+  const {capsule,touchesPlane}=makeWalkerCollider(THREE,mesh);
   capsule(chest,[0,.03,0],[0,.40,0],.165);
   capsule(chest,[0,.11,-.18],[0,.35,-.18],.125);
   capsule(head,[0,.015,0],[0,.21,0],.106);
@@ -780,6 +778,42 @@ function makeCampusStudent(THREE, mergeGeometries, style, material) {
   for(const {shoulder,elbow} of arms){
     capsule(shoulder,[0,0,0],[0,-.245,0],.068);
     capsule(elbow,[0,0,0],[0,-.26,.01],.048);
+  }
+  return {mesh,pose,touchesPlane};
+}
+
+function makeWalkingLemonKun(THREE,model){
+  // Animate the clone independently while sharing the carrier's geometry and atlas.
+  const mesh=model.clone();
+  mesh.visible=false;
+  mesh.scale.setScalar(6); // About 52 units from feet to leaf, like the students.
+  const hood=mesh.getObjectByName('Lemon hood');
+  const arm=mesh.getObjectByName('Waving arm'),paw=mesh.getObjectByName('Paw');
+  arm.scale.x=.8;
+  function pose(walked,walk,glance){
+    // Rock onto alternate feet and counterbalance the short steps with the paw.
+    const phase=walked*.46,swing=Math.sin(phase)*walk;
+    mesh.rotation.z=.06*swing;
+    mesh.position.y+=.85*Math.abs(Math.sin(mesh.rotation.z))*mesh.scale.y;
+    hood.rotation.set(.04*Math.cos(phase*2)*walk,-.25*glance,-.1*swing);
+    // Fold the waving arm back towards the satchel strap as he walks.
+    arm.rotation.set(-.68+.13*swing,0,-1.12+.07*swing);
+    paw.rotation.set(2.43+.09*swing,0,.22);
+  }
+  // The hood and belly are much wider than the students' bodies.
+  const {capsule,touchesPlane}=makeWalkerCollider(THREE,mesh);
+  capsule(mesh,[-.62,1.95,0],[.62,1.95,0],1.54);
+  capsule(hood,[-.56,1.78,.11],[.56,1.78,.11],2.05);
+  capsule(hood,[-.55,3.03,0],[.55,3.03,0],1.34);
+  capsule(arm,[0,0,0],[1,0,0],.38);
+  capsule(paw,[0,0,0],[0,1.17,0],.4);
+  return {mesh,pose,touchesPlane};
+}
+
+function makeWalkerCollider(THREE,mesh){
+  const capsules=[];
+  function capsule(b,from,to,radius){
+    capsules.push({b,from:new THREE.Vector3(...from),to:new THREE.Vector3(...to),radius});
   }
   const start=new THREE.Vector3(),axis=new THREE.Vector3(),delta=new THREE.Vector3();
   function touchesPlane(player){
@@ -798,5 +832,5 @@ function makeCampusStudent(THREE, mergeGeometries, style, material) {
     }
     return false;
   }
-  return {mesh,pose,touchesPlane};
+  return {capsule,touchesPlane};
 }
